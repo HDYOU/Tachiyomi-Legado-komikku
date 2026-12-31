@@ -408,6 +408,10 @@ jobs:
       # （ci-gradle.properties 里那行一直是注释）。想开配置缓存需先解决插件兼容性，不在这里顺手打开。
 
       - name: Run Self Script
+        env:
+          # 仓库变量 PATCH_YOKAI_SRC=true 时才会执行 003/004/008/020/021 这类
+          # yokai 专属源码补丁（它们假设了 yokai 的代码结构，放到别的上游会改坏）
+          LEGADO_PATCH_YOKAI_SRC: ${{ vars.PATCH_YOKAI_SRC }}
         run: |
           bash tmp_currnet_repo/data/ci-sh/run-self-script.sh
           cat app/src/main/java/eu/kanade/tachiyomi/ui/reader/loader/HttpPageLoader.kt
