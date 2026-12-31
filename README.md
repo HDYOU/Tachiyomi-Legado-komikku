@@ -4,20 +4,20 @@
 CI 工作流、`data/init-d/*.init.gradle`、`data/conf/`、`data/self-sh/`、签名文件全部相同。
 
 - 目标应用：**Komikku**
-- 上游预览源：https://github.com/null2264/yokai/
+- 上游代码仓库：`komikku-app/komikku`（variable `CLONE_REPOSITORY`）
+- 上游发布仓库：`komikku-app/komikku-preview`（variable `API_REPO`）
 - 同步基线：`yokai@6ab9eb9`
 
-> 注意：本仓库的 `CLONE_REPOSITORY` / `APP_NAME` / `API_REPO` 三个 variable 目前仍沿用
-> yokai 的值，所以直接跑出来的仍是 Yokai 的 APK。要真正构建 Komikku，需要把这三个
-> variable 切到 Komikku 的上游仓库与它的 nightly 仓库。
-
 ## actions variables
-- app_name: Yokai
-- clone_repository: null2264/yokai
-- api_repo: null2264/yokai-nightly
+- app_name: Komikku
+- clone_repository: komikku-app/komikku
+- api_repo: komikku-app/komikku-preview
+- AI_BASE_URL: https://index-translate.bilibili.com/v1
+- AI_MODEL: Index-Translate-2B
 
 ## actions secrets variables
-- MY_TOKEN: 
+- MY_TOKEN: （用于 `Get Runner number`，避免匿名调用 api.github.com 被限流）
+- AI_API_KEY: （Release 说明中文翻译用）
 
 ## 工具链版本与产物命名
 
