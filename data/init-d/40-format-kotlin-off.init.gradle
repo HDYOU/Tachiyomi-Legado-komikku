@@ -1,0 +1,23 @@
+// data/init-d/40-format-kotlin-off.init.gradle
+//
+// 替代: data/self-sh/000-test.sh (两条 sed 删掉 app/build.gradle.kts 里的 formatKotlin)
+//   sed 's/formatKotlin,//g'
+//   sed 's/formatKotlin//g'
+//
+// sed 只能处理上游把它们写在同一处的写法; 这里改为直接禁用 kotlinter 生成的
+// 任务, 不管上游把 formatKotlin 挂到 check / preBuild 还是别处都生效。
+//
+// 开关: LEGADO_INIT_FORMAT_KOTLIN_OFF=false 可禁用
+
+if (System.getenv('LEGADO_INIT_FORMAT_KOTLIN_OFF') != 'false') {
+    gradle.allprojects { p ->
+        p.tasks.configureEach { t ->
+            if (t.name.startsWith('formatKotlin')) {
+                t.enabled = false
+            }
+        }
+    }
+    gradle.projectsEvaluated {
+        println '[legado-init] 40-format-kotlin-off: 已禁用 formatKotlin* 任务'
+    }
+}

@@ -1,0 +1,64 @@
+// data/init-d/10-include-legado.init.gradle
+//
+// 替代: data/ci-sh/append-Legado-lib.sh (整份)
+//
+//   原脚本做的事                          本文件对应实现
+//   -------------------------------------  ------------------------------------------
+//   echo 'include(":mangaLegado")'         beforeSettings { settings.include(...) }
+//   implementation(projects.mangaLegado)   dependencies.add('implementation', project)
+//   sed '/minifyEnabled/d' 删库的混淆        buildTypes.configureEach { minifyEnabled = false }
+//   cat ci-proguard-rules.pro.conf >> ...   buildTypes.configureEach { proguardFile(...) }
+//
+// 覆盖型操作统一放在 afterEvaluate 里, 且该 afterEvaluate 在 projects 创建阶段
+// (.allprojects) 就注册, 一定早于 AGP 自己的 afterEvaluate,
+// 因此不会被上游 build.gradle.kts 的赋值盖回去。
+//
+// 开关: LEGADO_INIT_APPEND=false 可整体禁用
+
+def enabled = System.getenv('LEGADO_INIT_APPEND') != 'false'
+def moduleName = System.getenv('LEGADO_MODULE') ?: 'mangaLegado'
+def modulePath = ":$moduleName".toString()
+def proguardRel = System.getenv('LEGADO_PROGUARD_CONF') ?: 'tmp_currnet_repo/data/conf/ci-proguard-rules.pro.conf'
+
+if (enabled) {
+    // 1) 把模块挂进构建: include(":mangaLegado")
+    beforeSettings { s ->
+        def dir = new File(s.settingsDir, moduleName)
+        if (dir.isDirectory()) {
+            s.include(modulePath)
+            println "[legado-init] 10-include-legado: include($modulePath)"
+        } else {
+            println "[legado-init] 10-include-legado: 跳过 include, 目录不存在: $dir"
+        }
+    }
+
+    gradle.allprojects { p ->
+        p.afterEvaluate {
+            def android = p.extensions.findByName('android')
+
+            // 2) 库模块关掉 minifyEnabled
+            if (p.path == modulePath && android != null) {
+                android.buildTypes.configureEach { bt -> bt.minifyEnabled = false }
+                println "[legado-init] 10: $modulePath minifyEnabled=false"
+            }
+
+            // 3) app: 加模块依赖 + 追加 proguard 规则
+            if (p.path == ':app') {
+                if (p.configurations.findByName('implementation') != null) {
+                    p.dependencies.add('implementation', p.dependencies.project(path: modulePath))
+                    println "[legado-init] 10: app implementation($modulePath)"
+                }
+
+                if (android != null) {
+                    def conf = p.rootProject.file(proguardRel)
+                    if (conf.exists()) {
+                        android.buildTypes.configureEach { bt -> bt.proguardFile(conf) }
+                        println "[legado-init] 10: app +proguard ${conf.absolutePath}"
+                    } else {
+                        println "[legado-init] 10: 警告 找不到 proguard 配置: ${conf.absolutePath}"
+                    }
+                }
+            }
+        }
+    }
+}

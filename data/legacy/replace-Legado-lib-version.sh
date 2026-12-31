@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# 【已退役 / 仅供查阅】它与 data/self-sh/002-replace-Legado-lib-version.sh 是同一件事的两套写法，
+# 且整个脚本被 `grep kotlinx.bundles.coroutines app/build.gradle.kts` 守门：
+# 上游 app/build.gradle.kts 现在仍然包含该字符串（实测 1 处），所以这套从未真正执行过，
+# 真正生效的一直是 self-sh/002。保留在此供上游改回老结构时参考。
+# 依赖版本适配请只改 data/self-sh/002-replace-Legado-lib-version.sh。
+
 
 # 出错退出
 # set -e

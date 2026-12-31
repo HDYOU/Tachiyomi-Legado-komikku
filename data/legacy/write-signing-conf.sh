@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# 【已退役 / 仅供查阅】签名配置现在由 data/init-d/20-signing.init.gradle 用 AGP API 完成，
+# 这个脚本的 sed 注入方式非常脆弱（依赖 `android {` 恰好在 app/build.gradle.kts 里的位置和缩进），
+# 上游改一次缩进就会把 signingConfigs 插到错误的地方。
+# 如无特殊原因不要再调用它。
+
 
 # 出错退出
 # set -e

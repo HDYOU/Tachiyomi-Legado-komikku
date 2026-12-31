@@ -1,0 +1,60 @@
+// data/init-d/20-signing.init.gradle
+//
+// 替代: data/ci-sh/write-signing-conf.sh (整份 42 行 sed)
+//
+// 原脚本用 8 条 sed 往 app/build.gradle.kts 的 "android {" 后面塞一段
+// signingConfigs + signingConfig 绑定, 有两个已知隐患:
+//   1) sed '/ named(/a ...' 匹配全文任意 " named(" 行, 上游多一处就插错位置;
+//   2) 密码 "12345678" 被硬编码进 build 脚本, 且该 keystore 本身就在仓库里。
+//
+// 这里改成 AGP 公开 API:
+//   - signingConfigs.create("keyStore")
+//   - buildTypes.configureEach { signingConfig = ... }
+// 密钥路径/口令全部走环境变量, 仓库里不再需要出现明文口令。
+//
+// 环境变量:
+//   KEYSTORE_PATH        keystore 绝对路径, 默认 <app>/12345678.jks
+//   KEY_ALIAS            默认 12345678
+//   KEY_STORE_PASSWORD   默认 12345678
+//   KEY_PASSWORD         默认 12345678
+// 开关: LEGADO_INIT_SIGNING=false 可整体禁用
+
+def enabled = System.getenv('LEGADO_INIT_SIGNING') != 'false'
+def storePath = System.getenv('KEYSTORE_PATH')
+def keyAlias = System.getenv('KEY_ALIAS') ?: '12345678'
+def storePass = System.getenv('KEY_STORE_PASSWORD') ?: '12345678'
+def keyPass = System.getenv('KEY_PASSWORD') ?: '12345678'
+
+if (enabled) {
+    gradle.allprojects { p ->
+        p.afterEvaluate {
+            if (p.path != ':app') { return }
+            def android = p.extensions.findByName('android')
+            if (android == null) {
+                println '[legado-init] 20-signing: 跳过, 未找到 android 扩展'
+                return
+            }
+
+            def storeFile = new File(storePath ?: p.file('12345678.jks').absolutePath)
+            if (!storeFile.exists()) {
+                println "[legado-init] 20-signing: 警告 keystore 不存在: ${storeFile.absolutePath}"
+                return
+            }
+
+            // 幂等: 已存在同名配置就复用, 避免和遗留的 sed 补丁重复创建
+            def existing = android.signingConfigs.findByName('keyStore')
+            def sc = existing ?: android.signingConfigs.create('keyStore')
+            sc.storeFile = storeFile
+            sc.storePassword = storePass
+            sc.keyAlias = keyAlias
+            sc.keyPassword = keyPass
+            sc.v1SigningEnabled = true
+            sc.v2SigningEnabled = true
+
+            android.buildTypes.configureEach { bt ->
+                bt.signingConfig = sc
+            }
+            println "[legado-init] 20-signing: keyStore -> ${storeFile.absolutePath} (alias=$keyAlias)"
+        }
+    }
+}

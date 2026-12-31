@@ -1,0 +1,25 @@
+// data/init-d/30-r8-off.init.gradle
+//
+// 替代: BuildPreview.yml 里的 "Remove R8" 步骤(两条 sed)
+//   sed 's/isShrinkResources = true/isShrinkResources = false/'
+//   sed 's/isMinifyEnabled = true/isMinifyEnabled = false/'
+//
+// sed 的写法只对 "= true" 的现值生效: 上游一旦改成 isMinifyEnabled = false
+// 或者换个书写格式就静默跳过; 这里直接读 buildTypes 的结果并强制关闭。
+//
+// 开关: 沿用原 workflow 的 is_remove_r8, 通过环境变量 IS_REMOVE_R8 传入;
+//       IS_REMOVE_R8=true 时才生效(与原行为一致, 默认 false 即保留 R8)。
+
+if (System.getenv('IS_REMOVE_R8') == 'true') {
+    gradle.allprojects { p ->
+        p.afterEvaluate {
+            def android = p.extensions.findByName('android')
+            if (android == null) { return }
+            android.buildTypes.configureEach { bt ->
+                bt.minifyEnabled = false
+                bt.shrinkResources = false
+            }
+            println "[legado-init] 30-r8-off: $p.path minify=false shrink=false"
+        }
+    }
+}

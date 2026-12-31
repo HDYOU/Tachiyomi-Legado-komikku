@@ -13,7 +13,6 @@ test -f build.gradle.kts && sed -i '/gms/d' build.gradle.kts
 test -f build.gradle.kts && sed -i '/googleServices/d' build.gradle.kts
 test -f build.gradle.kts && sed -i '/google.services/d' build.gradle.kts
 
-
 test -f app/build.gradle.kts && sed -i '/gms/d' app/build.gradle.kts
 test -f app/build.gradle.kts && sed -i '/googleServices/d' app/build.gradle.kts
 test -f app/build.gradle.kts && sed -i '/google.services/d' app/build.gradle.kts

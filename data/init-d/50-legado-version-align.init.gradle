@@ -1,0 +1,152 @@
+// data/init-d/50-legado-version-align.init.gradle
+//
+// 替代: data/ci-sh/replace-Legado-lib-version.sh 与 data/self-sh/002-replace-Legado-lib-version.sh
+//       中"写死版本号"的部分(不是"改别名"的部分, 见下)
+//
+// 背景: mangaLegado 的依赖是 compileOnly —— 编译期看到的类由 app 运行时提供。
+// 因此 compileOnly 的版本必须等于 app 实际打包的版本, 否则会出现
+// "编译通过、运行时 NoSuchMethodError"。
+// 原来靠 sed 把版本写成 1.9.10 / 2.0.20 / 1.6.1 之类, 与 yokai 实际版本脱节,
+// 这里改成从 yokai 自己的版本目录(libs / androidx / kotlinx)读版本并强制对齐。
+//
+// 能力边界: 本文件只能改"版本", 改不了"别名不存在"
+//   libs.bundles.js.engine / libs.okhttp.core / androidx.bundles.lifecycle
+// 这类配置期就解析失败的引用, 仍需 002 里的改名, 或另建 catalog。
+//
+// 实现细节: Settings 上取不到 VersionCatalogsExtension(实测 Gradle 8.2 为 null),
+// 项目上可以取到, 所以读取放在目标模块的 afterEvaluate 里做一次。
+//
+// 开关: LEGADO_INIT_VERSION_ALIGN=false 可禁用
+//       LEGADO_ALIGN_PROJECT 指定生效的模块路径, 默认 :mangaLegado
+
+def enabled = System.getenv('LEGADO_INIT_VERSION_ALIGN') != 'false'
+def targetPath = System.getenv('LEGADO_ALIGN_PROJECT') ?: ':mangaLegado'
+
+// 左: mangaLegado 里出现的坐标        右: [目录名, 别名]
+def WANT = [
+        'com.google.android.material:material'          : ['libs', 'material'],
+        'androidx.core:core-ktx'                        : ['androidx', 'core'],
+        'androidx.appcompat:appcompat'                  : ['androidx', 'appcompat'],
+        'androidx.activity:activity-ktx'                : ['androidx', 'activity'],
+        'androidx.preference:preference-ktx'            : ['androidx', 'preference'],
+        'androidx.constraintlayout:constraintlayout'    : ['androidx', 'layout-constraint'],
+        'androidx.swiperefreshlayout:swiperefreshlayout': ['androidx', 'layout-swiperefresh'],
+        'androidx.webkit:webkit'                        : ['androidx', 'webkit'],
+        'androidx.lifecycle:lifecycle-common'           : ['androidx', 'lifecycle-common'],
+        'androidx.lifecycle:lifecycle-runtime-ktx'      : ['androidx', 'lifecycle-runtime'],
+        'androidx.lifecycle:lifecycle-process'          : ['androidx', 'lifecycle-process'],
+        'com.squareup.okhttp3:okhttp'                   : ['libs', 'okhttp'],
+        'org.jsoup:jsoup'                               : ['libs', 'jsoup'],
+        'io.reactivex:rxjava'                           : ['libs', 'rxjava'],
+        'app.cash.quickjs:quickjs-android'              : ['libs', 'quickjs-android'],
+        'org.jetbrains.kotlin:kotlin-reflect'           : ['kotlinx', 'kotlin'],
+]
+
+// 只放 String, 保证 configuration cache 可序列化
+def pinned = [:]
+def loaded = false
+
+def loadPinned = { p ->
+    if (loaded) { return }
+    loaded = true
+    def e = p.extensions.findByType(org.gradle.api.artifacts.VersionCatalogsExtension)
+    if (e == null) {
+        println '[legado-init] 50-align: 取不到版本目录扩展, 跳过对齐'
+        return
+    }
+    WANT.each { coord, ref ->
+        if (!e.catalogNames.contains(ref[0])) { return }
+        def cat = e.named(ref[0])
+        String v = null
+        def lib = cat.findLibrary(ref[1])
+        if (lib.present) { v = lib.get().get().version }
+        if (!v) {
+            def ver = cat.findVersion(ref[1])
+            if (ver.present) { v = ver.get().requiredVersion }
+        }
+        if (v) { pinned[coord] = v }
+    }
+    println "[legado-init] 50-align: pinned=$pinned"
+    def miss = WANT.keySet().findAll { !pinned.containsKey(it) }
+    if (!miss.isEmpty()) {
+        println "[legado-init] 50-align: 未取到版本(将保持原声明) $miss"
+    }
+}
+
+if (enabled) {
+    gradle.allprojects { p ->
+        if (p.path != targetPath) { return }
+
+        p.afterEvaluate { it -> loadPinned(it) }
+
+        p.configurations.configureEach { c ->
+            c.resolutionStrategy.eachDependency { d ->
+                def key = "${d.requested.group}:${d.requested.name}".toString()
+                def v = pinned[key]
+                if (v) {
+                    d.useVersion(v)
+                    d.because('aligned with yokai version catalog')
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// annotations 一致性修复 (Gradle 8.14+ 会把这个问题变成硬失败)
+//
+// 现象(run 52883808821 / 52884742608 都在这里红):
+//   > Could not resolve all files for configuration ':mangaLegado:releaseCompileClasspath'
+//   > Could not resolve org.jetbrains:annotations:{strictly 13.0}
+//     Cannot find a version of 'org.jetbrains:annotations' that satisfies the version constraints
+//     - Dependency path: ... kotlin-stdlib:2.4.10 --> annotations:13.0
+//     - Constraint path: ... annotations:{strictly 13.0} (version resolved in
+//                        releaseRuntimeClasspath by consistent resolution)
+//     - Dependency path: ... kotlinx-coroutines-core:1.8.1 --> annotations:23.0.0
+//
+// 成因:
+//   mangaLegado 的依赖是 compileOnly, 所以 runtimeClasspath 里只有 kotlin-stdlib(13.0);
+//   而 compileOnly 里的 kotlinx-coroutines-core 传递要求 annotations >= 23.0.0。
+//   AGP 让 compileClasspath 与 runtimeClasspath "解析一致"(consistent resolution),
+//   把 runtime 侧解析出的 13.0 变成 compile 侧的 {strictly 13.0} 约束。
+//   于是在同一个 configuration 里同时存在 "13.0 精确" 与 ">=23.0.0" 两个条件,
+//   交集为空, 解析直接失败(本地 Gradle 8.14.4 + 非 AGP 工程复现不出, 只在 AGP 下出现)。
+//
+// 做法(两种, 默认用 rewrite, 失败可切 exclude):
+//   rewrite: 把所有指向 org.jetbrains:annotations 的依赖边改写成统一版本,
+//            这样 ">=23.0.0" 这条要求本身就不存在了, 与 strictly 13.0 不再冲突。
+//            annotations 只是编译期注解, 统一到 13.0 不影响运行期行为。
+//   exclude: 直接从 :mangaLegado 的所有 configuration 里排除该模块,
+//            彻底不给它冲突的机会(风险: 源码若 import org.jetbrains.annotations 会编译失败)。
+//
+// 开关: LEGADO_ANNOTATIONS_ALIGN=false 关闭
+//       LEGADO_ANNOTATIONS_MODE=rewrite|exclude|off  默认 rewrite
+//       LEGADO_ANNOTATIONS_VERSION  默认 13.0 (runtimeClasspath 实际解析到的版本)
+def annotationsMode = (System.getenv('LEGADO_ANNOTATIONS_ALIGN') == 'false') ? 'off'
+        : (System.getenv('LEGADO_ANNOTATIONS_MODE') ?: 'rewrite')
+def annotationsVersion = System.getenv('LEGADO_ANNOTATIONS_VERSION') ?: '13.0'
+
+if (annotationsMode in ['rewrite', 'exclude']) {
+    gradle.allprojects { p ->
+        if (p.path != targetPath) { return }
+
+        if (annotationsMode == 'exclude') {
+            p.configurations.configureEach { c ->
+                c.exclude([group: 'org.jetbrains', module: 'annotations'])
+            }
+            println "[legado-init] 50-align: ${p.path} 排除 org.jetbrains:annotations (compile/runtime 一致性)"
+            return
+        }
+
+        p.configurations.configureEach { c ->
+            c.resolutionStrategy.eachDependency { d ->
+                def req = d.requested
+                if (req.group == 'org.jetbrains' && req.name == 'annotations') {
+                    d.useVersion(annotationsVersion)
+                    d.because('unify org.jetbrains:annotations to avoid strictly/requires conflict')
+                }
+            }
+        }
+        println "[legado-init] 50-align: ${p.path} 统一 org.jetbrains:annotations -> ${annotationsVersion} (compile/runtime 一致性)"
+    }
+}

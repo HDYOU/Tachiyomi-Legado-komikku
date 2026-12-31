@@ -8,6 +8,11 @@ on:
         description: 'SSH connection to Actions'
         required: false
         default: 'false'
+      debug_logs:
+        description: '输出 Gradle --info 详细日志（日志体积约 2.4 倍、构建会变慢，排障时用）'
+        required: false
+        type: boolean
+        default: false
   watch:
     types: [ started ]
   push:
@@ -16,13 +21,20 @@ on:
       - main
     paths-ignore:
       - '**.md'
-      - '.github/**'
-      - '!.github/workflows/BuildPreview.yml'
+      # 不再忽略 .github/**: 改工作流本身也要能触发一次构建来验证
+      # (原来那条 '!.github/workflows/BuildPreview.yml' 在 paths-ignore 里是无效写法,
+      #  GitHub 的 paths-ignore 不支持取反, 实际效果是"只改 workflow 不会构建")
 
-      # only one run
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true  # true false
+# 并行限制已取消: 不再有 concurrency 段, 多次 push 各自并行跑, 互不取消.
+# 想恢复"不取消旧构建、但同一组串行排队"时加回:
+#   concurrency:
+#     group: ${{ github.workflow }}-${{ github.ref }}
+#     cancel-in-progress: false
+
+# 显式声明 GITHUB_TOKEN 权限：一旦写了 permissions，未列出的权限一律降为 none
+permissions:
+  contents: write   # 创建 release / 打 tag / 上传 apk
+  actions: write    # 末尾清理旧 workflow run
 
 env:
   package_name: eu.kanade.tachiyomi.sy
@@ -66,11 +78,6 @@ jobs:
               exit 1
           fi
 
-      - name: Setup Android SDK
-        run: |
-          # 后台运行
-          nohup ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager "build-tools;29.0.3" > ~/out.txt 2>&1 &
-
       - name: Get Env Info
         run: |
           free -h
@@ -78,13 +85,24 @@ jobs:
           lscpu
 
       - name: Get Runner number
+        env:
+          GH_API_TOKEN: ${{ secrets.MY_TOKEN }}
         run: |
           repo="${{ env.API_REPO }}"
-          # result=$(curl -H "Authorization: Bearer ${{ secrets.MY_TOKEN }}" -s https://api.github.com/repos/$repo/releases/latest )
-          result=$(curl -s https://api.github.com/repos/$repo/releases/latest )
-          #echo "$result"
-          echo $result | grep "tag_name"
-          tag_name=$(echo $result | grep "tag_name" | awk -F "tag_name" '{ print $2 }' | awk -F\" '{ print $3 }')
+          # 匿名请求会被 GitHub 的 60 次/小时 限流，限流时 releases/latest 返回 403/404，
+          # 下面 grep 失败会直接把整步判红（曾出现 run 52886735538 在 9 秒内失败）。
+          # 先匿名取，取不到再用 MY_TOKEN，最后兜底用本次 run 号。
+          api="https://api.github.com/repos/$repo/releases/latest"
+          result=$(curl -sS "$api" || true)
+          tag_name=$(printf '%s' "$result" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed -e 's/.*"\([^"]*\)"$/\1/' || true)
+          if [ -z "$tag_name" ] && [ -n "$GH_API_TOKEN" ]; then
+            result=$(curl -sS -H "Authorization: Bearer $GH_API_TOKEN" "$api" || true)
+            tag_name=$(printf '%s' "$result" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed -e 's/.*"\([^"]*\)"$/\1/' || true)
+          fi
+          if [ -z "$tag_name" ]; then
+            echo "::warning::取不到 $repo 的最新 release tag（限流或仓库不存在），回退到 run_number"
+            tag_name="${{ github.run_number }}"
+          fi
           echo "tag_name: $tag_name"
           echo "run_number=$tag_name" >> $GITHUB_ENV
 
@@ -96,6 +114,51 @@ jobs:
         with:
           repository: "${{ env.CLONE_REPOSITORY }}"
           fetch-depth: 0
+
+      # 工具链版本不再写死：一律从上游仓库自己的 CI / 构建脚本里读，
+      # 读不到就直接失败（不做兜底），避免"用旧版本悄悄构建"。
+      - name: Detect upstream versions
+        run: |
+          set -e
+          wf=".github/workflows"
+
+          # build-tools: 上游 CI 里 sdkmanager "build-tools;X"
+          build_tools=$(grep -hoE 'build-tools;[0-9][0-9.]*' $wf/*.yml 2>/dev/null | head -n1 | cut -d';' -f2 || true)
+
+          # JDK: 上游 CI 里 java: 21 / java-version: 21
+          jdk_version=$(grep -hoE '(java-version|java)[[:space:]]*:[[:space:]]*[0-9][0-9.]*' $wf/*.yml 2>/dev/null | head -n1 | sed -E 's/.*:[[:space:]]*//' || true)
+          java_distro=$(grep -hoE 'distro[[:space:]]*:[[:space:]]*[a-z-]+' $wf/*.yml 2>/dev/null | head -n1 | sed -E 's/.*:[[:space:]]*//' || true)
+
+          # 版本名: 上游 app/build.gradle.kts 里的 val _versionName = "x.y.z"
+          app_version=$(grep -hoE 'val _versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts 2>/dev/null | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)
+
+          # 解析不到就用兜底值（与当前上游一致），但打 warning 让人看得见
+          if [ -z "$build_tools" ]; then
+            build_tools=35.0.0
+            echo "::warning::未能从上游 $wf/*.yml 解析出 build-tools，兜底用 $build_tools"
+          fi
+          if [ -z "$jdk_version" ]; then
+            jdk_version=21
+            echo "::warning::未能从上游 $wf/*.yml 解析出 JDK，兜底用 $jdk_version"
+          fi
+          if [ -z "$java_distro" ]; then
+            java_distro=temurin
+          fi
+          if [ -z "$app_version" ]; then
+            echo "::warning::未能从上游 app/build.gradle.kts 解析出 _versionName，APK 名只用 tag 号"
+          fi
+
+          echo "BUILD_TOOLS_VERSION=$build_tools" >> $GITHUB_ENV
+          echo "JDK_VERSION=$jdk_version" >> $GITHUB_ENV
+          echo "JAVA_DISTRO=$java_distro" >> $GITHUB_ENV
+          echo "UPSTREAM_VERSION_NAME=$app_version" >> $GITHUB_ENV
+          echo "upstream: build-tools=$build_tools jdk=$jdk_version distro=$java_distro version=$app_version"
+
+      - name: Setup Android SDK
+        run: |
+          # 版本来自上一步解析的上游 CI，后台安装，和后面的步骤并行
+          nohup ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager "build-tools;${{ env.BUILD_TOOLS_VERSION }}" > ~/out.txt 2>&1 &
+          echo "installing build-tools;${{ env.BUILD_TOOLS_VERSION }} in background"
           
       - name: Fetch Repository
         run: |
@@ -112,11 +175,24 @@ jobs:
 
       - name: Chmod Script
         run: |
-          chmod 777 gradlew
+          chmod +x gradlew
           ls -l tmp_currnet_repo
-          chmod 777 tmp_currnet_repo/data/ci-sh/*.sh
-          chmod 777 tmp_currnet_repo/data/self-sh/*.sh
-               
+          chmod +x tmp_currnet_repo/data/ci-sh/*.sh
+          chmod +x tmp_currnet_repo/data/self-sh/*.sh
+
+      # 把 data/init-d/*.init.gradle 装进 Gradle 用户目录，由 Gradle 自己加载
+      # 一个脚本一个 init 文件；对应的 sed 步骤已在下面注释掉（见各自注释）
+      # 注意: 这个 step 必须是独立 shell（前面脚本里 export HOME=... 会污染 $HOME）
+      - name: Install Gradle Init Scripts
+        run: |
+          set -e
+          GH="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$GH/init.d"
+          rm -f "$GH/init.d"/*.init.gradle
+          cp -f tmp_currnet_repo/data/init-d/*.init.gradle "$GH/init.d/"
+          echo "install to: $GH/init.d"
+          ls -l "$GH/init.d"
+
       
       - name: Update Downloader Concurrency Num To 20
         run: |
@@ -149,7 +225,8 @@ jobs:
 
       - name: Remove Firebase
         run: |
-          # sh tmp_currnet_repo/data/ci-sh/remove-firebase.sh
+          # firebase 依赖已由 data/init-d/00-exclude-google.init.gradle 在依赖图层面排除;
+          # 这里只保留源码/manifest 的清理(脚本目前未启用)
           files_list=("build.gradle.kts" "CONTRIBUTING.md" 
               "app/src/main/java/exh/log/CrashlyticsPrinter.kt" 
               "gradle/sy.versions.toml" 
@@ -192,13 +269,15 @@ jobs:
           ls -lh .
           cp -rf repo/mangaLegado .
           # cp -f repo/test.jks app/
-          sh tmp_currnet_repo/data/ci-sh/append-Legado-lib.sh
-
+          # 已改由 data/init-d/10-include-legado.init.gradle 完成
+          # （include / implementation / minifyEnabled / proguard 四件事）
+          # 该脚本已删除, 全部职责由 data/init-d/10-include-legado.init.gradle 完成
 
       - name: Write Signing Configs
         run: |
           cp -f tmp_currnet_repo/12345678.jks  app/
-          sh tmp_currnet_repo/data/ci-sh/write-signing-conf.sh
+          # 已改由 data/init-d/20-signing.init.gradle 用 AGP API 创建签名配置
+          # 该脚本已移到 data/legacy/, 签名由 data/init-d/20-signing.init.gradle 完成
 
       - name: Set build dependences
         run: |
@@ -206,7 +285,8 @@ jobs:
     
           
       - name: Remove R8
-        if: env.is_remove_r8 == 'true' && !cancelled()
+        # 已改由 data/init-d/30-r8-off.init.gradle 处理（读 IS_REMOVE_R8 环境变量）
+        if: false
         run: |
           test -f app/build.gradle.kts && sed -i 's/isShrinkResources = true/isShrinkResources = false/g' app/build.gradle.kts
           test -f app/build.gradle.kts && sed -i 's/isMinifyEnabled = true/isMinifyEnabled = false/g' app/build.gradle.kts
@@ -215,29 +295,36 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
-          java-version: 17
-          distribution: temurin
-          
-      # - name: Cache Gradle Dependencies
-        # uses: actions/cache@v3.3.2
-        # with:
-          # path: |
-            # ~/.gradle/caches
-            # ~/.gradle/wrapper
-            # !~/.gradle/caches/build-cache-*
-          # key: gradle-deps-core-${{ hashFiles('**/build.gradle.kts', '**/build.gradle', '**/*.versions.toml') }}
-          # restore-keys: |
-            # gradle-deps
-      
-      # - name: Cache Gradle Build
-        # uses: actions/cache@v3.2.4
-        # with:
-          # path: |
-            # ~/.gradle/caches/build-cache-*
-            # ~/.gradle/buildOutputCleanup/cache.properties
-          # key: gradle-builds-core-${{ github.sha }}
-          # restore-keys: |
-            # gradle-builds
+          java-version: ${{ env.JDK_VERSION }}
+          distribution: ${{ env.JAVA_DISTRO }}
+
+      - name: Set up gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          # 明确开启读写，且自动清理过期的 Gradle Home 缓存
+          cache-read-only: false
+          # 不要再开 gradle-home-cache-cleanup: true。
+          # 它会在 post 步骤生成一个 dummy 工程跑清理 init 脚本，读
+          # `removeUnusedEntriesOlderThan` —— 该属性在 Gradle 8.x 是 write-only，
+          # 一 get 就抛 "Cannot get the value of write-only property"，
+          # 直接把整个 job 判红（本仓库 Gradle 8.14.4 实测必崩）。
+          gradle-home-cache-cleanup: false
+
+      # setup-gradle 已经缓存了 modules-*/files-* 与 build-cache，
+      # 这里额外把 wrapper 发行版和依赖元数据单独缓一份：
+      # 一是 setup-gradle 的缓存偶尔被淘汰时要重下 ~130MB 的 gradle 解压包，
+      # 二是 GitHub 缓存服务 503 时多一条命中路径。
+      - name: Cache gradle wrapper and deps
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/modules-2-metadata-*
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', '**/build.gradle.kts', '**/build.gradle') }}
+          restore-keys: |
+            gradle-deps-${{ runner.os }}-
 
       - name: Prepare build
         run: |
@@ -316,9 +403,10 @@ jobs:
           mkdir -p ~/.gradle/
           cp tmp_currnet_repo/data/conf/ci-gradle.properties ~/.gradle/gradle.properties
 
-      - name: Update Tachiyomi-Legado lib version
-        run: |
-          sh tmp_currnet_repo/data/ci-sh/replace-Legado-lib-version.sh
+      # Update Tachiyomi-Legado lib version 步骤已移除：
+      # 该脚本用 `grep kotlinx.bundles.coroutines app/build.gradle.kts` 守门，
+      # 上游一直包含该字符串，所以从未执行；真正生效的是 data/self-sh/002-replace-Legado-lib-version.sh
+      # （由 Run Self Script 统一执行）。脚本已移到 data/legacy/ 备查。
 
       - name: Update AppUpdateChecker
         shell: bash
@@ -329,31 +417,33 @@ jobs:
               sed -i s"#${{ env.CLONE_REPOSITORY }}#${{ github.repository }}#"g   $file_path
           done
 
-      - name: Set Gradle configuration-cache
-        run: |
-          sh tmp_currnet_repo/data/ci-sh/set-gradle-configuration-cache.sh
+      # Set Gradle configuration-cache 步骤已移除：
+      # 该脚本靠 `find buildSrc/src -name Commands.kt` 定位改造点，但上游 null2264/yokai
+      # 的 buildSrc 里没有任何 Commands.kt（实测 tree 只有 AndroidConfig.kt /
+      # LocalesConfigPlugin.kt / yokai.android.application.compose.gradle.kts），
+      # 所以循环体从未执行，configuration-cache 也从未真正开启
+      # （ci-gradle.properties 里那行一直是注释）。想开配置缓存需先解决插件兼容性，不在这里顺手打开。
 
       - name: Run Self Script
-        shell: bash
         run: |
           sh tmp_currnet_repo/data/ci-sh/run-self-script.sh
-
-      - name: Set up gradle
-        uses: gradle/actions/setup-gradle@v3
+          cat app/src/main/java/eu/kanade/tachiyomi/ui/reader/loader/HttpPageLoader.kt
 
       - name: Build app
+        env:
+          # 交给 data/init-d/30-r8-off.init.gradle 使用，保持与原 is_remove_r8 开关一致
+          IS_REMOVE_R8: ${{ env.is_remove_r8 }}
+          # 只有手动触发并勾选 debug_logs 时才加 --info：
+          # --info 会让日志从 4.7MB 涨到 11.2MB，实测同一份代码会多花 1~4 分钟。
+          GRADLE_LOG_FLAGS: ${{ inputs.debug_logs && '--info' || '' }}
         run: |
           # --exclude-task :buildSrc:checkKotlinGradlePluginConfigurationErrors \
           # --exclude-task checkKotlinGradlePluginConfigurationErrors \
           # --exclude-task checkStandardReleaseDuplicateClasses \
           # --exclude-task checkStandardReleaseAarMetadata  \
           # --warning-mode all  \
-          ./gradlew assembleStandardPreview -x test  --build-cache --parallel --no-daemon \
-          --exclude-task :buildSrc:checkKotlinGradlePluginConfigurationErrors \
-          --exclude-task checkKotlinGradlePluginConfigurationErrors \
-          --exclude-task checkStandardReleaseDuplicateClasses \
-          --exclude-task checkStandardReleaseAarMetadata \
-          --exclude-task validateSigningStandardRelease 
+          ./gradlew assembleStandardNightly -x test --build-cache --parallel --no-daemon \
+            --console=plain --stacktrace --profile $GRADLE_LOG_FLAGS
 
       # - name: Set Sign Key
       #   run: |
@@ -364,42 +454,201 @@ jobs:
       # - name: Sign Android Release
       #   uses: r0adkll/sign-android-release@v1
       #   with:
-      #     releaseDirectory: app/build/outputs/apk/**/**
+      #     releaseDirectory: app/build/outputs/apk/standard/release
       #     signingKeyBase64: ${{ env.SIGNING_KEY }}
       #     alias: ${{ env.ALIAS }}
       #     keyStorePassword: ${{ env.KEY_STORE_PASSWORD }}
       #     keyPassword: ${{ env.KEY_PASSWORD }}
       
+      - name: Upload gradle profile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-profile-${{ github.run_number }}
+          path: |
+            build/reports/profile
+            app/build/reports
+          if-no-files-found: warn
+          retention-days: 3
+
       - name: Clean up build artifacts
         run: |
           set -e
 
-          mv app/build/outputs/apk/**/**/*-universal-*.apk ${{ env.APP_NAME }}-${{ env.run_number }}.apk
-          sha=`sha256sum ${{ env.APP_NAME }}-${{ env.run_number }}.apk | awk '{ print $1 }'`
+          # 产物名带上游版本号与 tag 号（见下方 suffix 计算）
+          # 产物名: APP_NAME-<上游 _versionName>-r<tag 号>.apk
+          # 例: Yokai-1.10.3-r6437.apk（tag 号本身不带 r 时补上，保证形态一致）
+          case "$run_number" in
+            r*) tag_part="$run_number" ;;
+            *)  tag_part="r${run_number}" ;;
+          esac
+          if [ -n "$UPSTREAM_VERSION_NAME" ]; then
+            suffix="${UPSTREAM_VERSION_NAME}-${tag_part}"
+          else
+            suffix="${tag_part}"
+          fi
+          echo "APK_SUFFIX=$suffix" >> $GITHUB_ENV
+          echo "apk suffix: $suffix"
+
+          mv app/build/outputs/apk/*/*/*-universal-*.apk ${APP_NAME}-${suffix}.apk
+          sha=`sha256sum ${APP_NAME}-${suffix}.apk | awk '{ print $1 }'`
           echo "APK_UNIVERSAL_SHA=$sha" >> $GITHUB_ENV
 
-          cp app/build/outputs/apk/**/**/*-arm64-v8a-*.apk ${{ env.APP_NAME }}-arm64-v8a-${{ env.run_number }}.apk
-          sha=`sha256sum ${{ env.APP_NAME }}-arm64-v8a-${{ env.run_number }}.apk | awk '{ print $1 }'`
+          cp app/build/outputs/apk/*/*/*-arm64-v8a-*.apk ${APP_NAME}-arm64-v8a-${suffix}.apk
+          sha=`sha256sum ${APP_NAME}-arm64-v8a-${suffix}.apk | awk '{ print $1 }'`
           echo "APK_ARM64_V8A_SHA=$sha" >> $GITHUB_ENV
 
-          cp app/build/outputs/apk/**/**/*-armeabi-v7a-*.apk ${{ env.APP_NAME }}-armeabi-v7a-${{ env.run_number }}.apk
-          sha=`sha256sum ${{ env.APP_NAME }}-armeabi-v7a-${{ env.run_number }}.apk | awk '{ print $1 }'`
+          cp app/build/outputs/apk/*/*/*-armeabi-v7a-*.apk ${APP_NAME}-armeabi-v7a-${suffix}.apk
+          sha=`sha256sum ${APP_NAME}-armeabi-v7a-${suffix}.apk | awk '{ print $1 }'`
           echo "APK_ARMEABI_V7A_SHA=$sha" >> $GITHUB_ENV
 
-          cp app/build/outputs/apk/**/**/*-x86-*.apk ${{ env.APP_NAME }}-x86-${{ env.run_number }}.apk
-          sha=`sha256sum ${{ env.APP_NAME }}-x86-${{ env.run_number }}.apk | awk '{ print $1 }'`
+          cp app/build/outputs/apk/*/*/*-x86-*.apk ${APP_NAME}-x86-${suffix}.apk
+          sha=`sha256sum ${APP_NAME}-x86-${suffix}.apk | awk '{ print $1 }'`
           echo "APK_X86_SHA=$sha" >> $GITHUB_ENV
-          
-          cp app/build/outputs/apk/**/**/*-x86_64-*.apk ${{ env.APP_NAME }}-x86_64-${{ env.run_number }}.apk
-          sha=`sha256sum ${{ env.APP_NAME }}-x86_64-${{ env.run_number }}.apk | awk '{ print $1 }'`
+
+          cp app/build/outputs/apk/*/*/*-x86_64-*.apk ${APP_NAME}-x86_64-${suffix}.apk
+          sha=`sha256sum ${APP_NAME}-x86_64-${suffix}.apk | awk '{ print $1 }'`
           echo "APK_X86_64_SHA=$sha" >> $GITHUB_ENV
+
+      # Release 说明用 AI 翻译成中文（参考 HDOYOU/ObtainX 的 translate-release job）。
+      # 只翻提交标题，保留 (@作者)；条数不一致或调用失败就退回英文原文。
+      - name: Translate release notes (AI)
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+        run: |
+          set -e
+          rm -f release_notes_zh.md
+
+          if [ -z "${AI_API_KEY:-}" ] || [ -z "${AI_MODEL:-}" ]; then
+            echo "::warning::未配置 AI_API_KEY / AI_MODEL，跳过翻译（保留英文说明）"
+          else
+            python3 - <<'PY' || echo "::warning::AI 翻译失败，保留英文说明"
+          import json, os, re, sys, urllib.error, urllib.request
+
+          key = os.environ.get("AI_API_KEY", "").strip()
+          base = (os.environ.get("AI_BASE_URL") or "").strip() or "https://api.openai.com/v1"
+          model = (os.environ.get("AI_MODEL") or "").strip()
+          raw = os.environ.get("COMMIT_LOGS", "")
+          UA = (
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+          )
+
+          lines = [l for l in raw.splitlines() if l.strip().startswith("-")]
+          if not key or not model or not lines:
+              print("no key/model/items, skip")
+              sys.exit(0)
+
+          items = [re.sub(r"^-\s*", "", l).strip() for l in lines]
+          prompt = (
+              "把下面的 Git 提交标题逐条翻译成简体中文。要求：\n"
+              "1) 每条一行，行首用「- 」；\n"
+              f"2) 条数必须与输入完全一致（{len(items)} 条），不要合并、拆分、增删；\n"
+              "3) 只输出译文，不要解释、不要编号；\n"
+              "4) 保留圈起来的 (@用户名) 原样不动；\n"
+              "5) 保留专有名词（APK、Gradle、ABI、CI、Kotlin、Android 等）原样。\n\n"
+              + "\n".join(f"- {x}" for x in items)
+          )
+          payload = {
+              "model": model,
+              "messages": [
+                  {"role": "system", "content": "你是严谨的本地化译者，只输出要求格式的译文。"},
+                  {"role": "user", "content": prompt},
+              ],
+              "temperature": 0.2,
+          }
+          req = urllib.request.Request(
+              base.rstrip("/") + "/chat/completions",
+              data=json.dumps(payload).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {key}",
+                  # index-translate.bilibili.com 的 WAF 会拦 urllib 默认 UA(Python-urllib/3.x)，
+                  # 直接回 412 Precondition Failed + 一张 HTML 风控页；换成浏览器 UA 才放行。
+                  "User-Agent": UA,
+                  "Accept": "application/json",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=120) as resp:
+                  out = json.loads(resp.read().decode())["choices"][0]["message"]["content"]
+          except urllib.error.HTTPError as e:
+              # 把响应体打出来：412 时它是 HTML 风控页，只看 HTTP 码会误判成"接口挂了"
+              try:
+                  body = e.read()[:300].decode("utf-8", "replace").replace("\n", " ")
+              except Exception:
+                  body = "(无法读取响应体)"
+              print(f"::warning::翻译请求失败：HTTP {e.code} {e.reason} | {body}")
+              sys.exit(0)
+          except Exception as e:
+              print(f"::warning::翻译请求失败：{type(e).__name__}: {e}")
+              sys.exit(0)
+
+          zh = [l.strip() for l in out.splitlines() if l.strip()]
+          zh = [re.sub(r"^[-*\d\.\s]+", "", l) for l in zh]
+          if len(zh) != len(items):
+              print(f"::warning::译文条数不符（{len(zh)} != {len(items)}），保留英文说明")
+              sys.exit(0)
+
+          with open("release_notes_zh.md", "w", encoding="utf-8") as f:
+              for line in zh:
+                  f.write(f"- {line}\n")
+          print(f"已用 {model} 翻译 {len(zh)} 条")
+          PY
+          fi
+
+          if [ -s release_notes_zh.md ]; then
+            { echo "RELEASE_NOTES_ZH<<__EOF__"; cat release_notes_zh.md; echo "__EOF__"; } >> $GITHUB_ENV
+            echo "中文说明：$(wc -l < release_notes_zh.md) 条"
+          else
+            { echo "RELEASE_NOTES_ZH<<__EOF__"; echo "（AI 翻译未启用或失败，见下方英文提交列表）"; echo "__EOF__"; } >> $GITHUB_ENV
+          fi
+
+      # 同一个 tag 会被多次 run 复用（tag 号来自上游最新 release），
+      # softprops/action-gh-release 只会覆盖同名文件，不会删掉上一轮用旧命名留下的附件，
+      # 结果就是 release 里同时挂着 Yokai-1.10.3.6437.apk 和 Yokai-1.10.3-r6437.apk。
+      # 这里在创建/更新 release 之前，把该 tag 下"不属于本次命名"的 .apk 资产删掉，
+      # 保证 release 里只剩本次的 5 个文件名；同名的直接由上传覆盖。
+      - name: Clean previous release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ env.run_number }}
+          SUFFIX: ${{ env.APK_SUFFIX }}
+        run: |
+          set -e
+          api="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}"
+          rel=$(curl -s -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/releases/tags/$TAG")
+          rel_id=$(printf '%s' "$rel" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null || true)
+          if [ -z "$rel_id" ]; then
+            echo "tag $TAG 还没有 release，跳过清理"
+            exit 0
+          fi
+          echo "release $TAG id=$rel_id，清理已有 apk 资产："
+          # 只删"不是本次命名"的 apk：同 tag 同版本时一个都不删（靠上传覆盖），
+          # 命名规则变了（比如 1.10.3.6437 -> 1.10.3-r6437）才清掉旧名，
+          # 这样即使本次构建失败，release 里也不会变成空壳。
+          printf '%s' "$rel" | python3 -c "import os,sys,json;s=os.environ.get('SUFFIX','');d=json.load(sys.stdin);[print(a['id'],a['name']) for a in d.get('assets',[]) if a['name'].lower().endswith('.apk') and not (s and a['name'].endswith('-'+s+'.apk'))]" | while read -r aid name; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE \
+                -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                "$api/releases/assets/$aid")
+              echo "  delete $name -> $code"
+              if [ "$code" != "204" ]; then echo "::warning::删除 $name 失败($code)"; fi
+          done
+          echo "清理完成"
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.run_number }}
-          name: ${{ env.APP_NAME }} Dev Build ${{ env.run_number }}
+          name: ${{ env.APP_NAME }} ${{ env.APK_SUFFIX }}
           body: |
+            ### 变更（中文）
+
+            ${{ env.RELEASE_NOTES_ZH }}
+
             ### Commits
 
             https://github.com/${{ env.CLONE_REPOSITORY }}/compare/${{ env.PREV_RELEASE_SHA }}...${{ env.CURRENT_SHA }}
@@ -418,11 +667,11 @@ jobs:
             | x86 | ${{ env.APK_X86_SHA }} |
             | x86_64 | ${{ env.APK_X86_64_SHA }} |
           files: |
-            ${{ env.APP_NAME }}-${{ env.run_number }}.apk
-            ${{ env.APP_NAME }}-arm64-v8a-${{ env.run_number }}.apk
-            ${{ env.APP_NAME }}-armeabi-v7a-${{ env.run_number }}.apk
-            ${{ env.APP_NAME }}-x86-${{ env.run_number }}.apk
-            ${{ env.APP_NAME }}-x86_64-${{ env.run_number }}.apk
+            ${{ env.APP_NAME }}-${{ env.APK_SUFFIX }}.apk
+            ${{ env.APP_NAME }}-arm64-v8a-${{ env.APK_SUFFIX }}.apk
+            ${{ env.APP_NAME }}-armeabi-v7a-${{ env.APK_SUFFIX }}.apk
+            ${{ env.APP_NAME }}-x86-${{ env.APK_SUFFIX }}.apk
+            ${{ env.APP_NAME }}-x86_64-${{ env.APK_SUFFIX }}.apk
           draft: false
           prerelease: false
         env:

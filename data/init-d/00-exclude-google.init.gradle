@@ -1,0 +1,28 @@
+// data/init-d/00-exclude-google.init.gradle
+//
+// 替代: data/ci-sh/remove-firebase.sh、data/ci-sh/remove-gms.sh、
+//       data/self-sh/001-FIX-remove-pack.sh 里"删依赖行"的那部分
+//
+// 为什么这样更好:
+//   sed 删行依赖上游 build.gradle.kts / libs.versions.toml 的原文,
+//   上游改一行就静默失效; 这里是 configuration 级 exclude, 与文本无关。
+//
+// 仍然需要 sed 的部分(不在本文件职责内):
+//   - google-services / crashlytics 插件的 apply(init 脚本无法 unapply)
+//   - AndroidManifest.xml、App.kt、MainActivity.kt 等源码里的 firebase 引用
+//
+// 开关: LEGADO_INIT_EXCLUDE_GOOGLE=false 可整体禁用
+
+def enabled = System.getenv('LEGADO_INIT_EXCLUDE_GOOGLE') != 'false'
+def groups = ['com.google.firebase', 'com.google.android.gms', 'com.google.gms']
+
+if (enabled) {
+    gradle.allprojects { p ->
+        p.configurations.configureEach { c ->
+            groups.each { g -> c.exclude group: g }
+        }
+    }
+    gradle.projectsEvaluated {
+        println "[legado-init] 00-exclude-google: 已排除 ${groups.join(', ')}"
+    }
+}

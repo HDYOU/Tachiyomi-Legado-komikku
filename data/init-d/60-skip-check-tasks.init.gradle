@@ -1,0 +1,37 @@
+// data/init-d/60-skip-check-tasks.init.gradle
+//
+// 预览包不需要 lint / 单元测试 / 依赖校验这些"检查类"任务：
+// 它们对 APK 产物没有任何影响，只会白烧几分钟 runner 时间。
+// 做法参考 HDOYOU/ObtainX 的 my-test-build.yml 里的 skip-checks.gradle。
+//
+// 注意：只关"检查"，不动编译/打包/签名相关任务
+//   lint / test / lintVital* / lintAnalyze* / ktlint* / detekt*
+//   dependencyCheck* / spotbugs* / checkstyle*
+// 特意保留 validateSigning：签名配置写错时要立刻报错，而不是悄悄出一个未签名的包
+//   check*Release(AarMetadata|DuplicateClasses)
+//
+// 开关：LEGADO_INIT_SKIP_CHECKS=false 关闭（例如要出正式包、想跑 lint 时）
+
+def enabled = System.getenv('LEGADO_INIT_SKIP_CHECKS') != 'false'
+
+if (enabled) {
+    gradle.taskGraph.whenReady { graph ->
+        def skipNames = ['lint', 'test', 'testDebugUnitTest', 'testReleaseUnitTest', 'testStandardReleaseUnitTest']
+        def skipPrefixes = [
+                'lintVital', 'lintAnalyze', 'lintReport',
+                'checkKotlinGradlePluginConfigurationErrors',
+                'ktlint', 'detekt', 'dependencyCheck', 'spotbugs', 'checkstyle',
+        ]
+        def skipped = graph.allTasks.findAll { t ->
+            def n = t.name
+            skipNames.contains(n) ||
+                    skipPrefixes.any { n.startsWith(it) } ||
+                    n ==~ /check.+Release(AarMetadata|DuplicateClasses)$/
+        }
+        skipped.each { it.enabled = false }
+        if (!skipped.isEmpty()) {
+            println "[legado-init] 60-skip-checks: 跳过 ${skipped.size()} 个检查任务: " +
+                    skipped.collect { "${it.project.path}:${it.name}" }.join(', ')
+        }
+    }
+}
