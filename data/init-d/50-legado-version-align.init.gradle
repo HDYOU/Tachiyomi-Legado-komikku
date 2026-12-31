@@ -26,6 +26,13 @@
 def enabled = System.getenv('LEGADO_INIT_VERSION_ALIGN') != 'false'
 def targetPath = System.getenv('LEGADO_ALIGN_PROJECT') ?: ':mangaLegado'
 
+// 注意: 这里故意不包含 com.squareup.okhttp3:okhttp。
+// mangaLegado 的源码是按 OkHttp 4 的 API 写的（Response.body 视为非空），
+// 而 mihon/komikku/TachiyomiS97 的 catalog 已经是 OkHttp 5，5 里 body 变成
+// ResponseBody? -> 编译报
+//   Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver
+// 所以 mangaLegado 的编译期版本固定在自己声明的 4.12.0（见 002），不跟宿主对齐。
+//
 // 左: mangaLegado 里出现的坐标        右: [目录名, 别名]
 def WANT = [
         'com.google.android.material:material'          : ['libs', 'material'],
@@ -39,7 +46,6 @@ def WANT = [
         'androidx.lifecycle:lifecycle-common'           : ['androidx', 'lifecycle-common'],
         'androidx.lifecycle:lifecycle-runtime-ktx'      : ['androidx', 'lifecycle-runtime'],
         'androidx.lifecycle:lifecycle-process'          : ['androidx', 'lifecycle-process'],
-        'com.squareup.okhttp3:okhttp'                   : ['libs', 'okhttp'],
         'org.jsoup:jsoup'                               : ['libs', 'jsoup'],
         'io.reactivex:rxjava'                           : ['libs', 'rxjava'],
         'app.cash.quickjs:quickjs-android'              : ['libs', 'quickjs-android'],

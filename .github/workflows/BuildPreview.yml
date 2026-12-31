@@ -225,31 +225,14 @@ jobs:
 
       - name: Remove Firebase
         run: |
-          # firebase 依赖已由 data/init-d/00-exclude-google.init.gradle 在依赖图层面排除;
-          # 这里只保留源码/manifest 的清理(脚本目前未启用)
-          files_list=("build.gradle.kts" "CONTRIBUTING.md" 
-              "app/src/main/java/exh/log/CrashlyticsPrinter.kt" 
-              "gradle/sy.versions.toml" 
-              "app/src/main/java/eu/kanade/tachiyomi/crash/GlobalExceptionHandler.kt" 
-              "app/build.gradle.kts" 
-              "app/src/main/java/eu/kanade/tachiyomi/App.kt" 
-              "gradle/libs.versions.toml" 
-              "app/src/main/java/eu/kanade/tachiyomi/ui/main/MainActivity.kt" 
-              "app/proguard-rules.pro" 
-              "app/src/main/java/eu/kanade/tachiyomi/ui/setting/SettingsAdvancedController.kt" 
-          )
-
-          for file_path in ${files_list[*]}; do
-              echo "file_path: $file_path"
-              test -f "$file_path" && sed -i '/firebase/d' "$file_path"
-              test -f "$file_path" && sed -i '/Firebase/d' "$file_path"
-          done
-          exit 0
-
+          # 清理逻辑只在 data/ci-sh/remove-firebase.sh 一处（这里曾经内联复制了一份
+          # files_list，它会连 gradle/libs.versions.toml 的 firebase 别名一起删掉，
+          # 导致 komikku/mihon 的 telemetry/build.gradle.kts 报 Unresolved reference 'firebase'）
+          bash tmp_currnet_repo/data/ci-sh/remove-firebase.sh
 
       - name: Remove Google GMS
         run: |
-          sh tmp_currnet_repo/data/ci-sh/remove-gms.sh
+          bash tmp_currnet_repo/data/ci-sh/remove-gms.sh
 
       - name: Clone Tachiyomi-Legado Repository
         uses: actions/checkout@v4
@@ -426,7 +409,7 @@ jobs:
 
       - name: Run Self Script
         run: |
-          sh tmp_currnet_repo/data/ci-sh/run-self-script.sh
+          bash tmp_currnet_repo/data/ci-sh/run-self-script.sh
           cat app/src/main/java/eu/kanade/tachiyomi/ui/reader/loader/HttpPageLoader.kt
 
       # 上游的 assemble 任务名随 flavor 而变：

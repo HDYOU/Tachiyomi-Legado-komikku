@@ -168,6 +168,18 @@ drop_block(src, r'(?m)^[ \t]*signingConfigs[ \t]*\{', '删 signingConfigs 块（
 sub(r'(?m)^[ \t]*signingConfig[ \t]+signingConfigs\.[A-Za-z_]+[ \t]*$',
     '        // [002] 已删: signingConfig（library 不签名）', '删 buildTypes 里的 signingConfig 引用')
 
+# mangaLegado 的源码按 OkHttp 4 的 API 写（Response.body 非空），而 mihon/komikku/S97
+# 的 catalog 已是 OkHttp 5（body 变成 ResponseBody?）。把编译期版本钉死在 4.12.0，
+# 避免宿主把它对齐到 5.x 后源码全部报 "Only safe (?.) ... on a nullable receiver"。
+if 'resolutionStrategy.force' not in src:
+    src += '''
+// [002] 编译期固定 OkHttp 4.x（源码按 4 的 API 写；运行时仍由宿主 app 的 5.x 提供）
+configurations.configureEach { c ->
+    c.resolutionStrategy.force "com.squareup.okhttp3:okhttp:4.12.0"
+}
+'''
+    log.append('  追加 force okhttp 4.12.0: 1 处')
+
 # ---------- 2. AGP 9 的 DSL 兼容 ----------
 sub(r'\n[ \t]*ndk\s*\{[^}]*\}', '', '删 ndk.abiFilters 块')
 sub(r'\bminSdkVersion\b', 'minSdk', 'minSdkVersion -> minSdk')

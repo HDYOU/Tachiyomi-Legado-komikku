@@ -16,7 +16,9 @@ test -f build.gradle.kts && sed -i '/google.services/d' build.gradle.kts
 test -f app/build.gradle.kts && sed -i '/gms/d' app/build.gradle.kts
 test -f app/build.gradle.kts && sed -i '/googleServices/d' app/build.gradle.kts
 test -f app/build.gradle.kts && sed -i '/google.services/d' app/build.gradle.kts
-test -f gradle/libs.versions.toml && sed -i '/gms/d' gradle/libs.versions.toml
+# 不删 gradle/*.versions.toml：catalog 别名被删会让上游那些不在白名单里的
+# build.gradle.kts（如 komikku 的 telemetry）报 Unresolved reference
+# test -f gradle/libs.versions.toml && sed -i '/gms/d' gradle/libs.versions.toml
     
 test -f app/src/main/AndroidManifest.xml && sed -i 's/com.google.android.gms.permission.AD_ID/android.permission.QUERY_ALL_PACKAGES/g' app/src/main/AndroidManifest.xml
 test -f app/src/main/AndroidManifest.xml && sed -i '/com.google.android.gms.actions.SEARCH_ACTION/d' app/src/main/AndroidManifest.xml
