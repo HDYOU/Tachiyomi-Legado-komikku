@@ -11,7 +11,7 @@
 //
 // 通用性改造:
 //   1) gradle.allprojects -> gradle.beforeProject（isolated-projects 兼容）
-//   2) proguard 配置路径从 p.rootProject.file 改为 new File(gradle.rootDir, ...)，
+//   2) proguard 配置路径从 p.rootProject.file 改为 new File(startParameter.currentDir, ...)，
 //      isolated-projects 下读 rootProject 的路径同样属于跨项目访问
 //   3) 新增 LEGADO_COMPILE_SDK 兜底: 有些上游（如 Saud-97/TachiyomiS97）的 buildSrc
 //      没有给 library 模块注入 compileSdk，include 进来后会报
@@ -62,7 +62,7 @@ if (enabled) {
                 }
                 def android = p.extensions.findByName('android')
                 if (android != null) {
-                    def conf = new File(gradle.rootDir, proguardRel)
+                    def conf = new File(gradle.startParameter.currentDir, proguardRel)
                     if (conf.exists()) {
                         android.buildTypes.configureEach { bt -> bt.proguardFile(conf) }
                         println "[legado-init] 10: app +proguard ${conf.absolutePath}"

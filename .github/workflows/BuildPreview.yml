@@ -460,6 +460,31 @@ jobs:
           echo "ASSEMBLE_TASK=$T" >> $GITHUB_ENV
           echo "选中: $T"
 
+          # mangaLegado 被 include 进来后，如果上游 buildSrc 没有给 library 模块注入
+          # compileSdk（Saud-97/TachiyomiS97 就是这样），AGP 会报
+          # "does not specify compileSdk"。这里尽力从三个常见来源挖出来喂给
+          # data/init-d/10-include-legado.init.gradle（LEGADO_COMPILE_SDK）。
+          CSDK=""
+          for f in app/build.gradle.kts app/build.gradle; do
+            [ -f "$f" ] || continue
+            CSDK=$(grep -oE 'compileSdk[^=]*=[[:space:]]*[0-9]+' "$f" | grep -oE '[0-9]+$' | head -1)
+            [ -n "$CSDK" ] && break
+          done
+          if [ -z "$CSDK" ]; then
+            CSDK=$(grep -hoE '^[[:space:]]*(compileSdk|androidCompileSdk)[^=]*=[[:space:]]*"?[0-9]+"?' gradle/libs.versions.toml 2>/dev/null \
+                    | grep -oE '[0-9]+' | tail -1)
+          fi
+          if [ -z "$CSDK" ]; then
+            CSDK=$(grep -rhoE 'COMPILE_SDK[^=]*=[[:space:]]*[0-9]+' buildSrc gradle/build-logic 2>/dev/null \
+                    | grep -oE '[0-9]+$' | head -1)
+          fi
+          if [ -n "$CSDK" ]; then
+            echo "LEGADO_COMPILE_SDK=$CSDK" >> $GITHUB_ENV
+            echo "compileSdk 兜底: $CSDK"
+          else
+            echo "::warning::没能探测到 compileSdk，交由上游自己的 buildSrc 处理"
+          fi
+
       - name: Build app
         env:
           # 交给 data/init-d/30-r8-off.init.gradle 使用，保持与原 is_remove_r8 开关一致
