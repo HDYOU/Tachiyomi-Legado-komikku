@@ -16,6 +16,10 @@
 // 实现细节: Settings 上取不到 VersionCatalogsExtension(实测 Gradle 8.2 为 null),
 // 项目上可以取到, 所以读取放在目标模块的 afterEvaluate 里做一次。
 //
+// 通用性: 两处 gradle.allprojects 都改成 gradle.beforeProject，
+// isolated-projects / configuration-cache 下不再报
+// "cannot access 'Project.configurations' on subprojects via 'allprojects'"。
+//
 // 开关: LEGADO_INIT_VERSION_ALIGN=false 可禁用
 //       LEGADO_ALIGN_PROJECT 指定生效的模块路径, 默认 :mangaLegado
 
@@ -74,7 +78,7 @@ def loadPinned = { p ->
 }
 
 if (enabled) {
-    gradle.allprojects { p ->
+    gradle.beforeProject { p ->
         if (p.path != targetPath) { return }
 
         p.afterEvaluate { it -> loadPinned(it) }
@@ -127,7 +131,7 @@ def annotationsMode = (System.getenv('LEGADO_ANNOTATIONS_ALIGN') == 'false') ? '
 def annotationsVersion = System.getenv('LEGADO_ANNOTATIONS_VERSION') ?: '13.0'
 
 if (annotationsMode in ['rewrite', 'exclude']) {
-    gradle.allprojects { p ->
+    gradle.beforeProject { p ->
         if (p.path != targetPath) { return }
 
         if (annotationsMode == 'exclude') {

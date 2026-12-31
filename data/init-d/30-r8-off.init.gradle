@@ -6,12 +6,13 @@
 //
 // sed 的写法只对 "= true" 的现值生效: 上游一旦改成 isMinifyEnabled = false
 // 或者换个书写格式就静默跳过; 这里直接读 buildTypes 的结果并强制关闭。
+// 通用性: gradle.allprojects -> gradle.beforeProject（isolated-projects 兼容）。
 //
 // 开关: 沿用原 workflow 的 is_remove_r8, 通过环境变量 IS_REMOVE_R8 传入;
 //       IS_REMOVE_R8=true 时才生效(与原行为一致, 默认 false 即保留 R8)。
 
 if (System.getenv('IS_REMOVE_R8') == 'true') {
-    gradle.allprojects { p ->
+    gradle.beforeProject { p ->
         p.afterEvaluate {
             def android = p.extensions.findByName('android')
             if (android == null) { return }

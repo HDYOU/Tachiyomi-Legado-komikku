@@ -3,13 +3,14 @@
 // 替代: data/ci-sh/remove-firebase.sh、data/ci-sh/remove-gms.sh、
 //       data/self-sh/001-FIX-remove-pack.sh 里"删依赖行"的那部分
 //
-// 为什么这样更好:
-//   sed 删行依赖上游 build.gradle.kts / libs.versions.toml 的原文,
-//   上游改一行就静默失效; 这里是 configuration 级 exclude, 与文本无关。
+// 为什么这样更好: sed 删行依赖上游 build.gradle.kts / libs.versions.toml 的原文,
+// 上游改一行就静默失效; 这里是 configuration 级 exclude, 与文本无关。
 //
-// 仍然需要 sed 的部分(不在本文件职责内):
-//   - google-services / crashlytics 插件的 apply(init 脚本无法 unapply)
-//   - AndroidManifest.xml、App.kt、MainActivity.kt 等源码里的 firebase 引用
+// 通用性: 原实现用 gradle.allprojects 在 root 上访问子项目的 configurations,
+// 这在 org.gradle.isolated-projects=true（mihon / TachiyomiSY 上游默认开启）下是
+// 硬失败: "Project ':' cannot access 'Project.configurations' functionality on
+// subprojects via 'allprojects'"。改成 gradle.beforeProject 后, 每次回调只碰
+// 当前项目自己的 configurations, isolated-projects 与 configuration-cache 都允许。
 //
 // 开关: LEGADO_INIT_EXCLUDE_GOOGLE=false 可整体禁用
 
@@ -17,12 +18,9 @@ def enabled = System.getenv('LEGADO_INIT_EXCLUDE_GOOGLE') != 'false'
 def groups = ['com.google.firebase', 'com.google.android.gms', 'com.google.gms']
 
 if (enabled) {
-    gradle.allprojects { p ->
+    gradle.beforeProject { p ->
         p.configurations.configureEach { c ->
             groups.each { g -> c.exclude group: g }
         }
-    }
-    gradle.projectsEvaluated {
-        println "[legado-init] 00-exclude-google: 已排除 ${groups.join(', ')}"
     }
 }

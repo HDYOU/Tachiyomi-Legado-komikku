@@ -2,17 +2,35 @@
 //
 // 目的：把"每个任务跑了多久"直接打进 CI 日志，不用等跑完再去翻 --profile 报告。
 //   [task-time] :app:compileStandardNightlyKotlin 52134ms
-//   [task-time] :app:lintVitalStandardNightlyRelease 0ms (skipped)  <- 被 60 跳过的不打印
 //
-// 只打印 >= 50ms 的任务，避免几百个 1ms 的小任务把日志刷爆；
-// 失败任务无论多快都会打印，方便定位"哪个任务挂在第一步"。
+// 通用性改造：TaskExecutionGraph / Gradle.buildFinished 监听在
+// configuration-cache 与 isolated-projects 下不被支持（Gradle 会把它们记成
+// CC problem，problems=fail 时直接让构建失败 —— mihon / TachiyomiSY 就是这么红的）。
+// 因此这里先看 startParameter：请求了配置缓存就自动跳过，只保留 --profile；
+// 没请求配置缓存（yokai / komikku / S97 这类上游）才注册计时监听。
 //
 // 开关：LEGADO_INIT_TASK_TIMING=false 关闭
+//       LEGADO_INIT_TASK_TIMING=force  即使开了配置缓存也强行注册（会失败，仅供排查）
 
 def enabled = System.getenv('LEGADO_INIT_TASK_TIMING') != 'false'
+def forced = System.getenv('LEGADO_INIT_TASK_TIMING') == 'force'
+def ccRequested = gradle.startParameter.configurationCacheRequested
+// isolated-projects 才是真正会禁掉 TaskExecutionGraph 的模式；
+// 真实上游都顺手开了 configuration-cache，但为防"只开 IP 不开 CC"的组合，再读一次 gradle.properties 兜底。
+def ipEnabled = false
+try {
+    def gp = new File(gradle.startParameter.currentDir, 'gradle.properties')
+    if (gp.isFile() && gp.text.contains('org.gradle.isolated-projects=true')) { ipEnabled = true }
+} catch (Throwable ignore) { println '[legado-init] 70: 读 gradle.properties 失败: ' + ignore.message }
 def thresholdMs = (System.getenv('LEGADO_INIT_TASK_TIMING_MIN_MS') ?: '50').toLong()
 
-if (enabled) {
+if (!enabled) {
+    // 什么都不做
+} else if ((ccRequested || ipEnabled) && !forced) {
+    println "[legado-init] 70-task-timing: 上游启用了 configuration-cache=" + ccRequested +
+            " isolated-projects=" + ipEnabled +
+            ', TaskExecutionGraph 监听不被支持, 自动跳过计时（改用 --profile 报告）'
+} else {
     def started = [:]
     gradle.taskGraph.beforeTask { t ->
         started[t.path] = System.currentTimeMillis()

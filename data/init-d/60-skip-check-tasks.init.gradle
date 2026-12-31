@@ -2,7 +2,11 @@
 //
 // 预览包不需要 lint / 单元测试 / 依赖校验这些"检查类"任务：
 // 它们对 APK 产物没有任何影响，只会白烧几分钟 runner 时间。
-// 做法参考 HDOYOU/ObtainX 的 my-test-build.yml 里的 skip-checks.gradle。
+//
+// 通用性改造：原实现挂在 gradle.taskGraph.whenReady 上，
+//   - isolated-projects / configuration-cache 下 TaskExecutionGraph 不被支持；
+//   - 而且 whenReady 阶段再 disable 已经很晚，任务图已定型。
+// 改成配置期 tasks.configureEach 直接 disable：更早、可缓存、跨上游任务名通吃。
 //
 // 注意：只关"检查"，不动编译/打包/签名相关任务
 //   lint / test / lintVital* / lintAnalyze* / ktlint* / detekt*
@@ -15,23 +19,21 @@
 def enabled = System.getenv('LEGADO_INIT_SKIP_CHECKS') != 'false'
 
 if (enabled) {
-    gradle.taskGraph.whenReady { graph ->
-        def skipNames = ['lint', 'test', 'testDebugUnitTest', 'testReleaseUnitTest', 'testStandardReleaseUnitTest']
-        def skipPrefixes = [
-                'lintVital', 'lintAnalyze', 'lintReport',
-                'checkKotlinGradlePluginConfigurationErrors',
-                'ktlint', 'detekt', 'dependencyCheck', 'spotbugs', 'checkstyle',
-        ]
-        def skipped = graph.allTasks.findAll { t ->
+    def skipNames = ['lint', 'test', 'testDebugUnitTest', 'testReleaseUnitTest']
+    def skipPrefixes = [
+            'lintVital', 'lintAnalyze', 'lintReport',
+            'checkKotlinGradlePluginConfigurationErrors',
+            'ktlint', 'detekt', 'dependencyCheck', 'spotbugs', 'checkstyle',
+    ]
+    gradle.beforeProject { p ->
+        p.tasks.configureEach { t ->
             def n = t.name
-            skipNames.contains(n) ||
+            if (skipNames.contains(n) ||
                     skipPrefixes.any { n.startsWith(it) } ||
-                    n ==~ /check.+Release(AarMetadata|DuplicateClasses)$/
-        }
-        skipped.each { it.enabled = false }
-        if (!skipped.isEmpty()) {
-            println "[legado-init] 60-skip-checks: 跳过 ${skipped.size()} 个检查任务: " +
-                    skipped.collect { "${it.project.path}:${it.name}" }.join(', ')
+                    n ==~ /test.+UnitTest$/ ||
+                    n ==~ /check.+Release(AarMetadata|DuplicateClasses)$/) {
+                t.enabled = false
+            }
         }
     }
 }

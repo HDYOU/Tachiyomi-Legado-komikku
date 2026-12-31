@@ -7,10 +7,8 @@
 //   1) sed '/ named(/a ...' 匹配全文任意 " named(" 行, 上游多一处就插错位置;
 //   2) 密码 "12345678" 被硬编码进 build 脚本, 且该 keystore 本身就在仓库里。
 //
-// 这里改成 AGP 公开 API:
-//   - signingConfigs.create("keyStore")
-//   - buildTypes.configureEach { signingConfig = ... }
-// 密钥路径/口令全部走环境变量, 仓库里不再需要出现明文口令。
+// 这里改成 AGP 公开 API: signingConfigs.create + buildTypes.configureEach。
+// 通用性: gradle.allprojects -> gradle.beforeProject（isolated-projects 兼容）。
 //
 // 环境变量:
 //   KEYSTORE_PATH        keystore 绝对路径, 默认 <app>/12345678.jks
@@ -26,16 +24,16 @@ def storePass = System.getenv('KEY_STORE_PASSWORD') ?: '12345678'
 def keyPass = System.getenv('KEY_PASSWORD') ?: '12345678'
 
 if (enabled) {
-    gradle.allprojects { p ->
+    gradle.beforeProject { p ->
+        if (p.path != ':app') { return }
         p.afterEvaluate {
-            if (p.path != ':app') { return }
             def android = p.extensions.findByName('android')
             if (android == null) {
                 println '[legado-init] 20-signing: 跳过, 未找到 android 扩展'
                 return
             }
 
-            def storeFile = new File(storePath ?: p.file('12345678.jks').absolutePath)
+            def storeFile = storePath ? new File(storePath) : p.file('12345678.jks')
             if (!storeFile.exists()) {
                 println "[legado-init] 20-signing: 警告 keystore 不存在: ${storeFile.absolutePath}"
                 return

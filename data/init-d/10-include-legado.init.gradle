@@ -9,9 +9,13 @@
 //   sed '/minifyEnabled/d' 删库的混淆        buildTypes.configureEach { minifyEnabled = false }
 //   cat ci-proguard-rules.pro.conf >> ...   buildTypes.configureEach { proguardFile(...) }
 //
-// 覆盖型操作统一放在 afterEvaluate 里, 且该 afterEvaluate 在 projects 创建阶段
-// (.allprojects) 就注册, 一定早于 AGP 自己的 afterEvaluate,
-// 因此不会被上游 build.gradle.kts 的赋值盖回去。
+// 通用性改造:
+//   1) gradle.allprojects -> gradle.beforeProject（isolated-projects 兼容）
+//   2) proguard 配置路径从 p.rootProject.file 改为 new File(gradle.rootDir, ...)，
+//      isolated-projects 下读 rootProject 的路径同样属于跨项目访问
+//   3) 新增 LEGADO_COMPILE_SDK 兜底: 有些上游（如 Saud-97/TachiyomiS97）的 buildSrc
+//      没有给 library 模块注入 compileSdk，include 进来后会报
+//      "does not specify compileSdk"；由 workflow 探测上游 app 的 compileSdk 传进来
 //
 // 开关: LEGADO_INIT_APPEND=false 可整体禁用
 
@@ -19,6 +23,7 @@ def enabled = System.getenv('LEGADO_INIT_APPEND') != 'false'
 def moduleName = System.getenv('LEGADO_MODULE') ?: 'mangaLegado'
 def modulePath = ":$moduleName".toString()
 def proguardRel = System.getenv('LEGADO_PROGUARD_CONF') ?: 'tmp_currnet_repo/data/conf/ci-proguard-rules.pro.conf'
+def compileSdkOverride = System.getenv('LEGADO_COMPILE_SDK')
 
 if (enabled) {
     // 1) 把模块挂进构建: include(":mangaLegado")
@@ -32,25 +37,32 @@ if (enabled) {
         }
     }
 
-    gradle.allprojects { p ->
-        p.afterEvaluate {
-            def android = p.extensions.findByName('android')
-
-            // 2) 库模块关掉 minifyEnabled
-            if (p.path == modulePath && android != null) {
-                android.buildTypes.configureEach { bt -> bt.minifyEnabled = false }
-                println "[legado-init] 10: $modulePath minifyEnabled=false"
+    gradle.beforeProject { p ->
+        // 2) 库模块: 关 minify, 补 compileSdk
+        if (p.path == modulePath) {
+            p.afterEvaluate {
+                def android = p.extensions.findByName('android')
+                if (android != null) {
+                    android.buildTypes.configureEach { bt -> bt.minifyEnabled = false }
+                    println "[legado-init] 10: $modulePath minifyEnabled=false"
+                    if (compileSdkOverride) {
+                        android.compileSdk = compileSdkOverride.toInteger()
+                        println "[legado-init] 10: $modulePath compileSdk=$compileSdkOverride (兜底)"
+                    }
+                }
             }
+        }
 
-            // 3) app: 加模块依赖 + 追加 proguard 规则
-            if (p.path == ':app') {
+        // 3) app: 加模块依赖 + 追加 proguard 规则
+        if (p.path == ':app') {
+            p.afterEvaluate {
                 if (p.configurations.findByName('implementation') != null) {
                     p.dependencies.add('implementation', p.dependencies.project(path: modulePath))
                     println "[legado-init] 10: app implementation($modulePath)"
                 }
-
+                def android = p.extensions.findByName('android')
                 if (android != null) {
-                    def conf = p.rootProject.file(proguardRel)
+                    def conf = new File(gradle.rootDir, proguardRel)
                     if (conf.exists()) {
                         android.buildTypes.configureEach { bt -> bt.proguardFile(conf) }
                         println "[legado-init] 10: app +proguard ${conf.absolutePath}"
