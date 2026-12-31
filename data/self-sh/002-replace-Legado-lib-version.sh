@@ -132,6 +132,7 @@ androidx_block = '\n'.join('    compileOnly("%s")' % c for c in [
     'androidx.viewpager2:viewpager2:1.1.0',
     'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0',
     'androidx.multidex:multidex:2.0.1',
+    'androidx.documentfile:documentfile:1.0.1',
 ])
 # 老版本 androidx 的显式行删掉（上面的 block 已用新版本覆盖，避免同坐标双版本）
 for pat, note in [
