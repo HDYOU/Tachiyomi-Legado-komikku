@@ -61,6 +61,28 @@ src = open(path, encoding='utf-8').read()
 orig = src
 log = []
 
+def drop_block(text, header_pat, note):
+    """删掉从 header 起的一整个 { } 块（花括号计数）。"""
+    global src
+    m = re.search(header_pat, text)
+    if not m:
+        return
+    i = text.index('{', m.end() - 1 if text[m.end()-1:m.end()] == '{' else m.end())
+    depth, j = 0, i
+    while j < len(text):
+        if text[j] == '{':
+            depth += 1
+        elif text[j] == '}':
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    new = text[:m.start()] + text[j+1:]
+    n = 1 if new != text else 0
+    src = new
+    if n:
+        log.append(f'  {note}: 1 处')
+
 def sub(pat, rep, note, flags=0, count=0):
     global src
     new, n = re.subn(pat, rep, src, count=count, flags=flags)
@@ -136,6 +158,15 @@ sub(r'(?m)^[ \t]*build\.finalizedBy[ \t]+publishToMavenLocal[ \t]*$',
 sub(r'(?m)^[ \t]*setProperty\("archivesBaseName".*$',
     '        // [002] 已删: setProperty("archivesBaseName", ...) —— AGP 9 已移除该 convention',
     '删 archivesBaseName')
+
+
+# library 不该带 signingConfigs：它的 storeFile 写的是 rootProject.file("test.jks")，
+# 在 org.gradle.isolated-projects=true 的上游（mihon / TachiyomiSY）会直接失败：
+#   Project ':mangaLegado' cannot access 'Project.file' functionality on another project ':'
+# 而且 library 本来不签名（签名只对最终 apk 有意义）。
+drop_block(src, r'(?m)^[ \t]*signingConfigs[ \t]*\{', '删 signingConfigs 块（isolated-projects 下的跨项目访问）')
+sub(r'(?m)^[ \t]*signingConfig[ \t]+signingConfigs\.[A-Za-z_]+[ \t]*$',
+    '        // [002] 已删: signingConfig（library 不签名）', '删 buildTypes 里的 signingConfig 引用')
 
 # ---------- 2. AGP 9 的 DSL 兼容 ----------
 sub(r'\n[ \t]*ndk\s*\{[^}]*\}', '', '删 ndk.abiFilters 块')

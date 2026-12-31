@@ -40,6 +40,27 @@ if (enabled) {
     gradle.beforeProject { p ->
         // 2) 库模块: 关 minify, 补 compileSdk
         if (p.path == modulePath) {
+            // 上游 app 的 buildType 名字各家不同（S97 = beta，yokai = nightly/standard）。
+            // library 只有 debug/release 时，app 请求 beta 会报
+            //   No matching variant of project :mangaLegado was found
+            //   ... BuildTypeAttr with value 'beta'
+            // 所以在 AGP 算变体之前，把常见 buildType 全部补到库模块上（多余的无害）。
+            p.plugins.withId('com.android.library') {
+                def android = p.extensions.findByName('android')
+                if (android != null) {
+                    def wanted = ['beta', 'nightly', 'preview', 'benchmark', 'foss', 'fdroid', 'dev', 'staging']
+                    wanted.each { n ->
+                        try {
+                            if (android.buildTypes.findByName(n) == null) {
+                                android.buildTypes.create(n)
+                            }
+                        } catch (Throwable ignored) { }
+                    }
+                    println "[legado-init] 10: $modulePath buildTypes 补齐 -> " +
+                            android.buildTypes.collect { it.name }.join(',')
+                }
+            }
+
             p.afterEvaluate {
                 def android = p.extensions.findByName('android')
                 if (android != null) {

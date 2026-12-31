@@ -15,7 +15,11 @@
 // 开关: LEGADO_INIT_EXCLUDE_GOOGLE=false 可整体禁用
 
 def enabled = System.getenv('LEGADO_INIT_EXCLUDE_GOOGLE') != 'false'
-def groups = ['com.google.firebase', 'com.google.android.gms', 'com.google.gms']
+// 注意：不要排除 com.google.firebase —— komikku 这类上游把 firebase 当核心依赖
+// （telemetry/build.gradle.kts 直接依赖 firebase-bom），排除掉会变成
+//   Unresolved reference 'firebase'
+// 只排除 gms（google-services 插件相关的传递依赖），firebase 交给上游自己的声明。
+def groups = ['com.google.android.gms', 'com.google.gms']
 
 if (enabled) {
     gradle.beforeProject { p ->
