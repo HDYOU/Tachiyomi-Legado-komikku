@@ -7,6 +7,10 @@
 #     （这些插件需要 google-services.json，CI 里没有真凭据）
 #   - 整块删掉 configure<CrashlyticsExtension> {...}（插件没了，留着就是悬空引用，
 #     例如 mihon 的 app/build.gradle.kts:111）
+#   - 删掉 .kts/.gradle 里 `import com.google.firebase.*` / `com.google.gms.*` 这类 import
+#     行，否则插件删掉后 import 悬空：
+#       app/build.gradle.kts:3:19  Unresolved reference 'firebase'
+#     （mihon 第十轮的实际报错；import 只服务于 CrashlyticsExtension，删掉无害）
 #
 # 第二层（只有 yokai 自己的仓库做，LEGADO_PATCH_YOKAI_SRC=true）：
 #   - 把源码 / 依赖声明里所有含 firebase、Firebase 的行删掉
@@ -62,6 +66,19 @@ def strip_plugin_lines(text):
         out.append(line)
     return ''.join(out), removed
 
+def strip_fb_imports(text):
+    """删 import com.google.firebase/.gms.* 与 apply(plugin=\"com.google.firebase...\")。"""
+    out, removed = [], 0
+    for line in text.splitlines(keepends=True):
+        st = line.strip()
+        if re.match(r'^import\s+com\.google\.(firebase|gms)\.', st) or \
+           re.match(r'^(apply\s*\(\s*plugin\s*=\s*|id\s*\(\s*)["\']com\.google\.(firebase|gms)', st):
+            removed += 1
+            continue
+        out.append(line)
+    return ''.join(out), removed
+
+
 def drop_block(text, key):
     total = 0
     while True:
@@ -86,7 +103,7 @@ def drop_block(text, key):
         total += 1
     return text, total
 
-n_plugin = n_crash = n_src = 0
+n_plugin = n_crash = n_import = n_src = 0
 
 for fp in iter_files(('.kts', '.gradle')):
     try:
@@ -96,6 +113,8 @@ for fp in iter_files(('.kts', '.gradle')):
     orig = s
     s, a = strip_plugin_lines(s)
     n_plugin += a
+    s, c = strip_fb_imports(s)
+    n_import += c
     for key in CRASH_KEYS:
         s, b = drop_block(s, key)
         n_crash += b
@@ -114,7 +133,7 @@ if yokai:
             n_src += len(lines) - len(keep)
             open(fp, 'w', encoding='utf-8').write(''.join(keep))
 
-print(f'[remove-firebase] 第一层: plugins 行 -{n_plugin}, crashlytics 块 -{n_crash}')
+print(f'[remove-firebase] 第一层: plugins 行 -{n_plugin}, crashlytics 块 -{n_crash}, import -{n_import}')
 print(f'[remove-firebase] 第二层(yokai={yokai}): 源码/声明 firebase 行 -{n_src}')
 PYEOF
 
